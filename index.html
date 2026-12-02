@@ -116,6 +116,10 @@
       <input type="range" id="sp" min="10" max="300" step="5">
     </label>
     <label class="field">
+      <span class="row">Antecipação da rolagem <output id="antOut"></output></span>
+      <input type="range" id="ant" min="0" max="15" step="1">
+    </label>
+    <label class="field">
       <span>Idioma da fala</span>
       <select id="lang">
         <option value="pt-BR">Português (Brasil)</option>
@@ -179,7 +183,7 @@ Se você pular uma frase, improvisar ou parar para respirar, tudo bem: o texto e
 Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
 
   const settings = {
-    fs: store.get('fs', 48), mg: store.get('mg', 8), sp: store.get('sp', 60),
+    fs: store.get('fs', 48), mg: store.get('mg', 8), sp: store.get('sp', 60), ant: store.get('ant', 7),
     lang: store.get('lang', 'pt-BR'), mirror: store.get('mirror', false)
   };
   $('script').value = store.get('script', SAMPLE);
@@ -198,6 +202,7 @@ Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
   bindRange('fs', 'fs', v => v + ' px');
   bindRange('mg', 'mg', v => v + '%');
   bindRange('sp', 'sp', v => v + ' px/s');
+  bindRange('ant', 'ant', v => (v ? (v / 10).toFixed(1).replace('.', ',') + ' s' : 'desligada'));
   $('lang').value = settings.lang;
   $('lang').addEventListener('change', e => { settings.lang = e.target.value; store.set('lang', settings.lang); });
   $('mirror').checked = settings.mirror;
@@ -244,6 +249,18 @@ Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
     cur = i;
     if (cur >= 0) words[cur].el.classList.add('cur');
     if (fromVoice || !manual) follow = true;
+    if (fromVoice) { const now = performance.now(); hist.push([now, cur]); while (hist.length && now - hist[0][0] > 3000) hist.shift(); }
+  }
+
+  // Ritmo de fala (palavras/segundo) medido nos últimos segundos.
+  // Serve para a rolagem andar um pouco à frente da última palavra reconhecida,
+  // compensando o atraso natural do reconhecimento de voz.
+  let hist = [];
+  function speechRate() {
+    const now = performance.now();
+    if (hist.length < 2 || now - hist[hist.length - 1][0] > 1200) return 0; // pausa: não antecipa
+    const [t0, i0] = hist[0], [t1, i1] = hist[hist.length - 1];
+    return t1 - t0 < 300 ? 0 : Math.max(0, (i1 - i0) / ((t1 - t0) / 1000));
   }
 
   // ---------- Comparação aproximada ----------
@@ -355,8 +372,12 @@ Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
   function tick(t) {
     const dt = Math.min(0.1, (t - (last || t)) / 1000); last = t;
     if (manual) { targetY = clampY(targetY + settings.sp * dt); }
-    else if (follow && words.length) { targetY = clampY(wordTarget(cur < 0 ? 0 : cur)); }
-    y += (targetY - y) * Math.min(1, dt * 6);
+    else if (follow && words.length) {
+      // olha algumas palavras à frente, proporcional ao ritmo da fala
+      const ahead = listening ? Math.min(8, Math.round(speechRate() * settings.ant / 10)) : 0;
+      targetY = clampY(wordTarget(Math.min(words.length - 1, Math.max(0, cur) + ahead)));
+    }
+    y += (targetY - y) * Math.min(1, dt * 12); // rolagem mais ágil
     if (Math.abs(targetY - y) < 0.3) y = targetY;
     sc.style.transform = (settings.mirror ? 'scaleX(-1) ' : '') + `translateY(${-y}px)`;
     if (manual && words.length) { const w = wordAtLine(); if (w - 1 !== cur) setCur(w - 1); }
@@ -408,7 +429,7 @@ Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
   $('manualBtn').onclick = () => (manual ? stopManual() : startManual());
   $('smaller').onclick = () => fontStep(-4);
   $('bigger').onclick = () => fontStep(4);
-  $('restart').onclick = () => { setCur(-1); y = targetY = 0; follow = true; };
+  $('restart').onclick = () => { setCur(-1); hist = []; y = targetY = 0; follow = true; };
   $('fullBtn').onclick = toggleFull;
   // iPhone não tem API de tela cheia: lá o app abre em tela cheia pela Tela de Início
   if (!document.documentElement.requestFullscreen) $('fullBtn').classList.add('hidden');
@@ -417,7 +438,7 @@ Quando quiser, aperte Editar e cole o seu próprio roteiro.`;
   });
 
   // Gancho de teste: simula uma fala sem microfone → __tp.say("texto falado")
-  window.__tp = { say: t => locate(tokenize(t).slice(-8)), get cur() { return cur; } };
+  window.__tp = { say: t => locate(tokenize(t).slice(-8)), get cur() { return cur; }, get rate() { return speechRate(); } };
 
   document.addEventListener('keydown', e => {
     if ($('prompter').classList.contains('hidden')) return;
